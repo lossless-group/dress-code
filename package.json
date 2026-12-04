@@ -1,7 +1,7 @@
 {
-	"name": "obsidian-google-docs",
+	"name": "dress-code",
 	"version": "0.0.1",
-	"description": "This is a plugin for Obsidian that allows you to connect to Google Docs for easy document management and collaboration.",
+	"description": "Turn notes into branded Word documents.",
 	"main": "main.js",
 	"scripts": {
 		"setup": "node setup-plugin.mjs",
@@ -12,8 +12,8 @@
 	"keywords": [
 		"Obsidian",
 		"Plugin",
-		"Footnotes",
-		"Citations"
+		"Word",
+		"Branding"
 	],
 	"author": "The Lossless Group",
 	"license": "The Unlicense",
