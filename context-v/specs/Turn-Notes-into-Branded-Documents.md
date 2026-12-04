@@ -13,8 +13,8 @@ authors:
 augmented_with:
   - Claude Code on Claude Opus 5.5
 type: spec
-at_semantic_version: 0.0.0.1
-status: Draft
+at_semantic_version: 0.1.0.0
+status: Shipped
 tags:
   - Obsidian-Plugins
   - Brand-Kits
@@ -32,9 +32,9 @@ Our brand kits can't be copied straight over. They have light, dark, and vibrant
 Shrink each brand kit to a small **print brand**, then use it to style the document.
 
 ```
-note → clean up → Pandoc → Word file
-                    ↑
-DESIGN.md → print brand → Word template
+note → read the Markdown → write the Word file
+                                  ↑
+            brand note → print brand
 ```
 
 ## The print brand
@@ -50,7 +50,7 @@ One light version. Solid colors only.
 | Logo | one PNG for white paper |
 | Footer | one line of text |
 
-Most of this comes from `DESIGN.md`. People make the choices a computer can't, in a `print:` section of that same file. That section wins.
+A brand is a note with a `print:` section. A `DESIGN.md` works too: its print colors can use names from its own color list.
 
 Three rules came from the test:
 
@@ -81,7 +81,7 @@ Every brand uses the same style names, so any template works with any note.
 
 ## First version
 
-- Computer only. Pandoc must be installed, and the plugin says so if it isn't.
+- Computer only. Nothing else to install. We first planned to use Pandoc, but writing the Word file ourselves is simpler for people.
 - One command: **Export this note to Word**.
 - Choose the brand and the folder. A synced OneDrive or Google Drive folder works, so there's nothing to sign in to.
 - It never changes the note. It asks before replacing a file.
@@ -90,23 +90,14 @@ Every brand uses the same style names, so any template works with any note.
 ## Later
 
 1. **Google Docs:** open the Word file in Drive. Not tested yet.
-2. **InDesign:** Pandoc can make an `.icml` file, but it carries style names only. A designer sets the look once. Not tested yet.
+2. **InDesign:** import the Word file, or make an `.icml` file. Not tested yet.
 3. **Word to Markdown:** bring edits back.
 
 ## What we know
 
-We tried one real brand. The logo, footer, headings, callouts, tables, quotes, links, and footnotes all looked right in Word for Mac.
+We tried one real brand and the plain brand, using the plugin's own code. The logo, footer, headings, callouts, tables, quotes, links, and footnotes all looked right in Word for Mac.
 
 We haven't tried Google Docs, InDesign, Windows, or a computer without the brand's fonts. Without those fonts, Word will pick others.
-
-## Work to do
-
-1. Remove the old Google Docs code.
-2. Read `DESIGN.md` and its `print:` section.
-3. Build the Word template from the print brand. The test used Python; the plugin must do it in TypeScript.
-4. Clean up the note and run Pandoc.
-5. Add the command and settings.
-6. Test with a second brand, so we know it isn't built around just one.
 
 ## Done when
 

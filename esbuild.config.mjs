@@ -1,75 +1,24 @@
 import esbuild from 'esbuild';
 import process from 'node:process';
-import builtins from 'builtin-modules';
+import { builtinModules } from 'node:module';
 
-const banner = `/*
- * Content Farm Plugin for Obsidian
- * Generated: ${new Date().toISOString()}
- * Build: ${process.env.NODE_ENV || 'development'}
- */`;
-
-const isProduction = process.argv[2] === 'production' || process.env.NODE_ENV === 'production';
-
-const external = [
-  'obsidian',
-  'electron',
-  '@codemirror/autocomplete',
-  '@codemirror/collab',
-  '@codemirror/commands',
-  '@codemirror/language',
-  '@codemirror/lint',
-  '@codemirror/search',
-  '@codemirror/state',
-  '@codemirror/view',
-  '@lezer/common',
-  '@lezer/highlight',
-  '@lezer/lr',
-  ...builtins
-];
-
-// First, build the CSS file
-await esbuild.build({
-  entryPoints: ['src/styles/plugin-basics.css'],
-  bundle: true,
-  minify: isProduction,
-  outfile: 'styles.css',
-  loader: { '.css': 'css' },
-});
-
+const production = process.argv[2] === 'production';
 const context = await esbuild.context({
-  banner: {
-    js: banner,
-  },
+  banner: { js: '/* Dress Code. Source: https://github.com/lossless-group/dress-code */' },
   entryPoints: ['main.ts'],
   bundle: true,
-  external: [...external, './styles.css'],
+  external: ['obsidian', 'electron', ...builtinModules],
   format: 'cjs',
   platform: 'node',
   target: 'es2022',
   treeShaking: true,
-  sourcemap: !isProduction ? 'inline' : false,
-  define: {
-    'process.env.NODE_ENV': JSON.stringify(isProduction ? 'production' : 'development'),
-    'process.env.GOOGLE_CLIENT_ID': JSON.stringify(process.env.GOOGLE_CLIENT_ID || ''),
-    'process.env.GOOGLE_CLIENT_SECRET': JSON.stringify(process.env.GOOGLE_CLIENT_SECRET || ''),
-    'process.env.GOOGLE_API_KEY': JSON.stringify(process.env.GOOGLE_API_KEY || ''),
-    'process.env.GOOGLE_REDIRECT_URI': JSON.stringify(process.env.GOOGLE_REDIRECT_URI || 'http://localhost:3000/oauth2callback')
-  },
-  minify: isProduction,
-  define: {
-    'process.env.NODE_ENV': `"${isProduction ? 'production' : 'development'}"`,
-  },
+  sourcemap: production ? false : 'inline',
+  minify: production,
   logLevel: 'info',
   outfile: 'main.js',
-  loader: { '.css': 'text' },
 });
-
-if (isProduction) {
-  // Build only for production
+if (production) {
   await context.rebuild();
   process.exit(0);
-} else {
-  // Enable watch mode for development
-  await context.watch();
-  console.log('Watching for changes...');
 }
+await context.watch();

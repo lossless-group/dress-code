@@ -1,11 +1,11 @@
 {
 	"id": "dress-code",
 	"name": "Dress Code",
-	"version": "0.0.1",
-	"minAppVersion": "1.8.10",
-	"description": "Turn notes into branded Word documents.",
+	"version": "0.1.0",
+	"minAppVersion": "1.13.0",
+	"description": "Turn notes into Word documents that match your brand.",
 	"author": "The Lossless Group",
 	"authorUrl": "https://lossless.group",
-	"fundingUrl": "https://lossless.group",
+	"fundingUrl": "https://buymeacoffee.com/losslessgroup",
 	"isDesktopOnly": true
 }

@@ -1,189 +1,167 @@
-import { Notice, Plugin, Editor, MarkdownView, MarkdownFileInfo } from 'obsidian';
-import { google } from 'googleapis';
-import { SimpleGoogleAuth } from './src/utils/SimpleGoogleAuth';
+import { shell } from 'electron';
+import { access, mkdir, writeFile } from 'fs/promises';
+import { homedir } from 'os';
+import { isAbsolute, join } from 'path';
+import { FileSystemAdapter, Notice, Plugin, normalizePath, parseYaml, TFile } from 'obsidian';
+import { PLAIN_BRAND, readBrand, STARTER_BRAND } from './src/brand';
+import { makeDocx } from './src/docx';
+import { chooseBrand, confirmReplace, type FoundBrand } from './src/modals';
+import { pictureLoader } from './src/pictures';
+import { DEFAULT_SETTINGS, DressCodeSettingTab, type DressCodeSettings } from './src/settings';
 
-// Environment variables are now handled by esbuild configuration
-import { BacklinkUrlService } from './src/services/backlinkUrlService';
-// Import modals
-import { BatchDirectoryModal } from './src/modals/BatchDirectoryModal';
-import { CurrentFileModal } from './src/modals/CurrentFileModal';
-import { GoogleDocImportModal } from './src/modals/GoogleDocImportModal';
-// Import settings
-import { GoogleDocsSettings, DEFAULT_GOOGLE_DOCS_SETTINGS, GoogleDocsSettingTab } from './src/settings/GoogleDocsSettings';
-// Import your utilities here
-// import { yourUtility } from './src/utils/yourUtility';
-
-interface GoogleDocsPluginSettings {
-    googleDocs: GoogleDocsSettings;
+function frontmatterOf(text: string): Record<string, unknown> {
+    const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+    const parsed: unknown = match?.[1] ? parseYaml(match[1]) : null;
+    return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {};
 }
 
-export default class GoogleDocsPlugin extends Plugin {
-    private settings: GoogleDocsPluginSettings = { googleDocs: { ...DEFAULT_GOOGLE_DOCS_SETTINGS } };
-    
-    private async loadSettings() {
-        this.settings = Object.assign(
-            { googleDocs: { ...DEFAULT_GOOGLE_DOCS_SETTINGS } },
-            await this.loadData()
-        );
-    }
-    
-    private async saveSettings() {
-        await this.saveData(this.settings);
-    }
-    
-    private handleSettingsChange = async (settings: GoogleDocsSettings) => {
-        this.settings.googleDocs = settings;
-        await this.saveSettings();
-    };
-    
-    private async openGoogleDocs() {
-        new GoogleDocImportModal(this.app, this.importGoogleDoc.bind(this)).open();
-    }
+function words(value: unknown): string {
+    if (typeof value === 'string') return value.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1').trim();
+    if (typeof value === 'number') return String(value);
+    if (Array.isArray(value)) return value.map(v => words(v)).filter(v => v !== '').join(', ');
+    return '';
+}
 
-    private googleAuth!: SimpleGoogleAuth;
+const firstOf = (data: Record<string, unknown>, ...keys: string[]): string => keys.map(k => words(data[k])).find(v => v !== '') ?? '';
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+export default class DressCodePlugin extends Plugin {
+    declare settings: DressCodeSettings;
+    private busy = false;
 
     async onload(): Promise<void> {
-        console.log('Loading Google Docs plugin');
-        
-        // Initialize Google Auth
-        this.googleAuth = new SimpleGoogleAuth(this);
-        
-        // Load settings
-        await this.loadSettings();
-        
-        // Add settings tab
-        this.addSettingTab(new GoogleDocsSettingTab(
-            this.app,
-            this,
-            this.handleSettingsChange.bind(this)
-        ));
-        
-        // Load CSS
-        this.loadStyles();
-        
-        // Add ribbon icon for Google Docs
-        const ribbonIconEl = this.addRibbonIcon(
-            'file-text',
-            'Open Google Docs',
-            () => {
-                this.openGoogleDocs();
-            }
-        );
-        
-        // Add command to import Google Doc
+        this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData()) as Partial<DressCodeSettings> | null };
+        this.addSettingTab(new DressCodeSettingTab(this.app, this));
         this.addCommand({
-            id: 'import-google-doc',
-            name: 'Import Google Doc',
-            callback: () => {
-                new GoogleDocImportModal(this.app, this.importGoogleDoc.bind(this)).open();
-            }
+            id: 'export-word',
+            name: 'Export this note to Word',
+            checkCallback: checking => {
+                const file = this.app.workspace.getActiveFile();
+                if (file?.extension !== 'md') return false;
+                if (!checking) void this.export(file);
+                return true;
+            },
         });
-
-        // Add command to process backlinks
-        this.addCommand({
-            id: 'process-backlink',
-            name: 'Process Backlink',
-            editorCallback: async (editor: Editor, _ctx: MarkdownView | MarkdownFileInfo) => {
-                const backlinkService = new BacklinkUrlService(this.app);
-                const result = await backlinkService.processBacklinkAtCursor(editor);
-                
-                if (result.success) {
-                    new Notice(result.message, 4000);
-                } else {
-                    new Notice(result.message, 5000);
-                }
-            }
-        });
-        
-        if (ribbonIconEl) {
-            ribbonIconEl.addClass('insert-backlink-url-ribbon-icon');
-        }
-        
-        // Register command to open Batch Directory Modal
-        this.addCommand({
-            id: 'open-batch-directory-modal',
-            name: 'Open Batch Directory Modal',
-            callback: () => {
-                new BatchDirectoryModal(this.app).open();
-            }
-        });
-
-        // Register command to open Current File Modal
-        this.addCommand({
-            id: 'open-current-file-modal',
-            name: 'Open Current File Modal',
-            editorCallback: (editor: Editor) => {
-                new CurrentFileModal(this.app, editor).open();
-            }
-        });
+        this.addCommand({ id: 'create-brand', name: 'Create a starter brand', callback: () => { void this.createBrand(); } });
+        this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+            if (!(file instanceof TFile) || file.extension !== 'md') return;
+            menu.addItem(item => item.setTitle('Export to Word').setIcon('file-output').onClick(() => { void this.export(file); }));
+        }));
     }
 
-    private async importGoogleDoc(docId: string) {
+    async saveSettings(): Promise<void> { await this.saveData(this.settings); }
+
+    private async brands(): Promise<FoundBrand[]> {
+        const { adapter } = this.app.vault;
+        const folder = normalizePath(this.settings.brandFolder);
+        const found: FoundBrand[] = [];
+        if (await adapter.exists(folder)) {
+            for (const path of (await adapter.list(folder)).files.filter(f => f.endsWith('.md'))) {
+                const name = path.split('/').pop()?.replace(/\.md$/, '') ?? path;
+                try {
+                    const read = readBrand(frontmatterOf(await adapter.read(path)), name);
+                    if (read) found.push({ ...read, path });
+                } catch (error) {
+                    new Notice(`Dress Code could not read the brand "${name}": ${message(error)}`);
+                }
+            }
+        }
+        if (!found.some(f => f.brand.name.toLowerCase() === 'plain')) found.push({ brand: PLAIN_BRAND, path: '', warnings: [] });
+        return found;
+    }
+
+    private async pickBrand(named: string): Promise<FoundBrand | null> {
+        const all = await this.brands();
+        const wanted = named || this.settings.defaultBrand;
+        const match = all.find(f => f.brand.name.toLowerCase() === wanted.toLowerCase() || f.path.endsWith(`/${wanted}.md`));
+        if (wanted !== '' && match) return match;
+        if (wanted !== '') new Notice(`No brand is named "${wanted}".`);
+        const [only] = all;
+        return all.length === 1 && only ? only : chooseBrand(this.app, all);
+    }
+
+    private async export(file: TFile): Promise<void> {
+        if (this.busy) { new Notice('An export is already running.'); return; }
+        this.busy = true;
+        let working: Notice | null = null;
         try {
-            new Notice(`Importing Google Doc: ${docId}...`);
-            
-            // Check if environment variables are set
-            if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-                throw new Error('Missing required environment variables. Please check your .env file.');
-            }
+            const text = await this.app.vault.read(file);
+            const data = frontmatterOf(text);
+            const found = await this.pickBrand(words(data['brand']));
+            if (!found) return;
+            const { brand } = found;
+            const target = this.targetFor(`${file.basename}.docx`);
+            if (await target.exists() && !await confirmReplace(this.app, target.label)) return;
 
-            // Get authenticated client
-            const auth = await this.googleAuth.getAuthClient();
-            const docs = google.docs({ version: 'v1', auth });
-            
-            // Get the document
-            const doc = await docs.documents.get({
-                documentId: docId
+            working = new Notice('Making your Word file…', 0);
+            const loadPicture = pictureLoader(this.app, file.path, this.settings.downloadPictures);
+            const logo = brand.logo === '' ? null : await pictureLoader(this.app, found.path, this.settings.downloadPictures)(brand.logo);
+            const result = await makeDocx(text, {
+                brand, logo, loadPicture,
+                info: {
+                    title: firstOf(data, 'title') || file.basename,
+                    subtitle: firstOf(data, 'subtitle', 'lede'),
+                    author: firstOf(data, 'authors', 'author'),
+                    date: firstOf(data, 'date'),
+                },
             });
-            
-            // Convert to markdown (simplified)
-            const title = doc.data.title || 'Untitled Document';
-            let content = `# ${title}\n\n`;
-            
-            // Process document content (you'll want to enhance this)
-            if (doc.data.body?.content) {
-                content += this.extractText(doc.data.body.content);
+            await target.write(result.bytes);
+
+            const warnings = [...found.warnings, ...result.warnings];
+            if (brand.logo !== '' && !logo) warnings.push('The logo was not found');
+            working.hide();
+            new Notice([`Saved ${target.label}`, ...warnings.slice(0, 6)].join('\n'), warnings.length > 0 ? 12000 : 5000);
+            if (this.settings.openAfterExport) {
+                const problem = await shell.openPath(target.fullPath);
+                if (problem !== '') new Notice(`Could not open the file: ${problem}`);
             }
-            
-            // Create a new note with the content
-            const filePath = `${this.settings.googleDocs.defaultFolder}/${title}.md`;
-            await this.app.vault.create(filePath, content);
-            
-            new Notice(`Successfully imported: ${title}`);
-            
         } catch (error) {
-            console.error('Error importing Google Doc:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-            new Notice(`Error importing document: ${errorMessage}`);
+            console.error('Dress Code export failed', error);
+            new Notice(`Export failed: ${message(error)}`, 10000);
+        } finally {
+            working?.hide();
+            this.busy = false;
         }
     }
-    
-    private extractText(content: any[]): string {
-        // This is a simplified version - you'll want to enhance this
-        // to handle different types of content (paragraphs, lists, etc.)
-        return content
-            .map(item => {
-                if (item.paragraph) {
-                    return item.paragraph.elements
-                        .map((el: any) => el.textRun?.content || '')
-                        .join('');
-                }
-                return '';
-            })
-            .join('\n\n');
+
+    /** Where the file goes: inside the vault, or anywhere on the computer. */
+    private targetFor(name: string): { label: string; fullPath: string; exists(): Promise<boolean>; write(bytes: Uint8Array): Promise<void> } {
+        const setting = this.settings.exportFolder;
+        const folder = /^~(?=[/\\]|$)/.test(setting) ? join(homedir(), setting.slice(1)) : setting;
+        if (isAbsolute(folder)) {
+            const fullPath = join(folder, name);
+            return {
+                label: fullPath, fullPath,
+                exists: () => access(fullPath).then(() => true, () => false),
+                write: async bytes => { await mkdir(folder, { recursive: true }); await writeFile(fullPath, bytes); },
+            };
+        }
+        const { adapter } = this.app.vault;
+        if (!(adapter instanceof FileSystemAdapter)) throw new Error('This vault is not a folder on this computer.');
+        const inVault = normalizePath(folder);
+        if (inVault.split('/').includes('..')) throw new Error('Choose a folder inside the vault, or a full path.');
+        const path = normalizePath(`${inVault}/${name}`);
+        return {
+            label: path, fullPath: adapter.getFullPath(path),
+            exists: () => adapter.exists(path),
+            write: async bytes => {
+                if (!await adapter.exists(inVault)) await adapter.mkdir(inVault);
+                await adapter.writeBinary(path, bytes.slice().buffer);
+            },
+        };
     }
-    
-    private loadStyles() {
-        // Obsidian automatically loads styles.css from the plugin directory
-        // This method can be used to add additional dynamic styles if needed
-        
-        // Example of adding dynamic styles:
-        // this.addStyle(`
-        //     .my-plugin-class {
-        //         color: var(--text-accent);
-        //     }
-        // `);
-        
-        console.log('Plugin styles loaded - styles.css is automatically loaded by Obsidian');
+
+    private async createBrand(): Promise<void> {
+        try {
+            const { adapter } = this.app.vault;
+            const folder = normalizePath(this.settings.brandFolder);
+            if (!await adapter.exists(folder)) await adapter.mkdir(folder);
+            let path = normalizePath(`${folder}/My brand.md`);
+            for (let n = 2; await adapter.exists(path); n++) path = normalizePath(`${folder}/My brand ${n}.md`);
+            await this.app.vault.create(path, STARTER_BRAND);
+            await this.app.workspace.openLinkText(path, '', false);
+        } catch (error) {
+            new Notice(`Could not create the brand: ${message(error)}`);
+        }
     }
 }
